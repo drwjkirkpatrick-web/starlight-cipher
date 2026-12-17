@@ -1,82 +1,113 @@
-# Starlight Cipher
+# Starlight Cipher 🔭
 
-*Cipher research: key material read from a natural radio source — a
-"secret star" — at an agreed observation window.*
+*Key material read from the sky: an encryption scheme whose pad comes from
+an ongoing natural radio source — a "secret star" — at an agreed
+observation window.*
 
-**What it is.** A research dossier plus a tested reference implementation
-(`starlight/`, stdlib-only) for an encryption scheme whose key bits come
-from ongoing natural emission — a pulsar, say — rather than from an
-algorithm. The bits
-for a future epoch do not exist until the star produces them: there is no
-key function to invert, and an attacker must physically watch the right
-patch of sky at exactly the right moment. Fresh, never-reused key material
-that survives even a total compromise of stored state.
+![Python](https://img.shields.io/badge/python-3.10+-blue.svg)
+![Dependencies](https://img.shields.io/badge/dependencies-stdlib%20only-brightgreen.svg)
+![Tests](https://img.shields.io/badge/tests-30%20passing-brightgreen.svg)
+![Modules](https://img.shields.io/badge/modules-11-blue.svg)
+![Status](https://img.shields.io/badge/status-research%20reference-orange.svg)
+![Stack](https://img.shields.io/badge/stack-Vernam%20·%20Cascade%20·%20Toeplitz%20·%20HKDF%20·%20ChaCha20--Poly1305%20·%20RSW-blueviolet.svg)
 
-`RESEARCH.md` is the whole project — nine sections, seventeen inline-cited
-sources, with analysis claims labeled separately. Highlights:
+## What it is
 
-- **Provable core.** Vernam/one-time-pad under Shannon's bound — and the
-  feasibility is demonstrated, not hypothetical: pulsar bits recovered
-  simultaneously at Parkes (Australia) and FAST (China) matched and passed
-  the NIST randomness suite.
-- **Extractor machinery.** Von Neumann decimation and Toeplitz hashing
-  (Leftover Hash Lemma) turn the roughly 1%-error inter-receiver bit
-  stream into uniform key material at a chosen security level.
-- **Time encoding.** RSW time-lock puzzles and VDFs handle
-  not-before-time release; pulsar timing anchors the scheme's clock.
-- **Hybrid layers.** ML-KEM (lattice) bootstraps the one small secret —
-  the observation dossier — while Wyner's wiretap channel is the closest
-  theoretical cousin: knowing where to look is the channel advantage.
-- **Adversarial honesty.** The Rule 30 lesson (statistical randomness is
-  not cryptographic security), the "source identity is key material"
-  problem — that asymmetry is knowledge-based, not physics-based, so it is
-  treated as obscurity entropy, never trusted alone — and the honest
-  bottom line: the sky cannot be the whole secret. A small pre-shared key
-  mixed via HKDF, ratchet-rotated per epoch, covers what the star cannot.
+Two parties agree on a star and a time. Everything else follows.
 
-**Status.** Research-grade. `RESEARCH.md` is a design proposal grounded in
-citation-verified sources, not a security guarantee — and `starlight/` is
-its reference implementation, likewise research code: the math is real and
-tested, but the entropy source is a simulator and the ML-KEM bootstrap is
-an audit-slot (`MLKEMChannel` raises loudly rather than fake a lattice).
-The open engineering questions — SDR hardware budget, reconciliation
-codes, per-source min-entropy measurement, window scheduling — live in
-`RESEARCH.md` §9.
+The key bits come from ongoing natural emission — a pulsar, say — rather
+than from an algorithm, so there is nothing to invert. The bits for a
+future epoch do not exist until the star produces them: an attacker must
+physically watch the right patch of sky at exactly the right moment. The
+pad is fresh for every window, never reused, and survives even a total
+compromise of stored state.
+
+This repo holds a research dossier (`RESEARCH.md`, nine sections,
+seventeen inline-cited sources) **and** its tested reference
+implementation (`starlight/`, stdlib-only Python): the whole §7 stack of
+the dossier, runnable end to end today against a physics-faithful pulsar
+simulator.
+
+## The stack, end to end
+
+`python3 -m starlight.cli demo` runs the full Alice ↔ Bob pass and prints
+the security accounting as it goes:
+
+1. **Bootstrap** — the observation dossier (source, windows, parameters)
+   is sealed; the one small secret everything hangs on.
+2. **Observe** — twin receivers record the window; the simulator reproduces
+   the measured ~1.09% inter-receiver bit-error rate from the
+   Parkes (Australia) / FAST (China) pulsar experiment.
+3. **Reconcile** — simplified Cascade corrects the receiver mismatch and
+   counts every leaked parity bit, QKD-style.
+4. **Extract** — von Neumann debiasing and SHAKE-256-seeded Toeplitz
+   hashing; the Leftover Hash Lemma (`m = k − 2·log2(1/ε)`) is the sizing
+   calculator, and the reconciliation leak is deducted from the budget
+   before sizing. The demo watches 4096 raw bits become 3331 uniform bits
+   at ε = 2⁻⁶⁴.
+5. **Mix** — `K = HKDF(star_bits ‖ S)` with a small pre-shared secret,
+   because the sky alone cannot be the whole secret.
+6. **Ratchet** — the chain re-seeds per epoch (`CKᵢ₊₁ = HKDF(CKᵢ ‖ bᵢ)`):
+   forward secrecy from the ratchet, post-compromise security from the star.
+7. **Encrypt** — Vernam XOR when the entropy budget holds (perfect
+   secrecy), ChaCha20-Poly1305 as the clearly-labeled computational
+   fallback when it doesn't.
+8. **Hygiene** — windows are claimed in an atomic ledger before use;
+   re-observing a spent window raises, because that is fatal key reuse.
 
 ## Reference implementation
 
-Stdlib-only Python, one module per layer of the §7 stack:
+One module per layer, zero dependencies beyond the standard library:
 
-- `extract.py` — von Neumann debiasing, SHAKE-seeded Toeplitz hashing,
-  the Leftover Hash Lemma sizing calculator (`m = k - 2·log2(1/ε)`), and a
-  SP 800-90B-style min-entropy estimator.
-- `source.py` — `SignalSource` interface; `SimulatedPulsar` twin receivers
-  (tunable inter-receiver BER, bias, pulse-to-pulse correlation, ~1.09% to
-  match the Parkes/FAST numbers); `FileSource` to replay real captures.
-- `reconcile.py` — simplified Cascade: permuted block parity + binary
-  search, and it *counts the leaked parity bits* so the extraction stage
-  deducts them from the min-entropy budget, QKD-style.
-- `mix.py` — HKDF (RFC 5869) and `K = HKDF(star_bits ‖ S)`.
-- `ratchet.py` — epoch-reseeded KDF chain: `CK_(i+1) = HKDF(CK_i ‖ b_i)`,
-  one declared message key per advance.
-- `cipher.py` — Vernam XOR (raises rather than stretch a pad),
-  pure-Python ChaCha20-Poly1305 (RFC 8439 vectors verified) as the
-  computational fallback.
+- `extract.py` — von Neumann, Toeplitz, LHL calculator,
+  SP 800-90B-style min-entropy estimator
+- `source.py` — `SimulatedPulsar` twin receivers (tunable BER, bias,
+  correlation); `FileSource` to replay real SDR captures
+- `reconcile.py` — simplified Cascade with leak accounting
+- `mix.py` — HKDF (RFC 5869)
+- `ratchet.py` — epoch-reseeded KDF chain, one message key per advance
+- `cipher.py` — Vernam (raises rather than stretch a pad), pure-Python
+  ChaCha20-Poly1305 (RFC 8439 vectors verified)
 - `timelock.py` — RSW puzzles: seal with the φ(N) shortcut, open only by
-  T sequential squarings; factorization never leaves the stack frame.
-- `dossier.py` — the observation dossier, sealed over a `DossierChannel`;
-  `PreSharedChannel` dev backend and a loud, honest `MLKEMChannel` slot.
-- `windows.py` — window scheduling plus an atomic spend-ledger:
-  re-observing a used window raises, because that is fatal key reuse.
-- `cli.py` — `python3 -m starlight.cli demo` runs all eight stages
-  Alice↔Bob and prints the security accounting; `timelock` and `dossier`
-  subcommands for the capsule/dossier files.
+  T sequential squarings
+- `dossier.py` — sealed observation dossier; `PreSharedChannel` dev
+  backend, `MLKEMChannel` audit-slot for the lattice bootstrap
+- `windows.py` — window scheduling + atomic no-reuse ledger
+- `cli.py` — `demo`, `timelock` (seal/open files through the future), and
+  `dossier` subcommands
 
-Tests: `python3 -m unittest discover -s tests` — 30 tests including the
-RFC 5869 and RFC 8439 official vectors, simulator BER against the
-dossier's 42/3844 reference, zero-residual reconciliation, and the
-window-reuse guardrail.
+## Quickstart
 
-**Read next.** Start at §7 (the recommended stack, end to end), then §8
+```bash
+python3 -m unittest discover -s tests   # 30 tests: RFC 5869 + RFC 8439
+                                        # vectors, simulator BER vs the
+                                        # 42/3844 reference, guardrails
+python3 -m starlight.cli demo           # the whole stack, both cipher modes
+python3 -m starlight.cli timelock seal msg.txt cap.json -t 1000000
+python3 -m starlight.cli timelock open  cap.json back.txt   # only the slow way in
+```
+
+## Why it's not crazy
+
+Pulsar bits recovered simultaneously at Parkes and FAST matched and passed
+the NIST randomness suite; a 2025 paper measured min-entropy (~0.798
+bits/bit) on real pulsar data and instantiated its extractor with
+SHAKE-256 — the same machinery used here. Vernam's perfect secrecy is
+Shannon's theorem, not a hope. The dossier labels every borrowed claim
+with its source and every analysis claim as *(analysis)* — including the
+hard ones: statistical randomness is not cryptographic security (the
+Rule 30 lesson), and source identity is only obscurity entropy, never
+trusted alone.
+
+## Status
+
+Research-grade. The math is real and tested; the entropy is a simulator
+until SDR captures arrive; the ML-KEM bootstrap is an explicit
+`NotImplementedError` slot rather than a hand-rolled lattice. Not a
+security guarantee. The open engineering questions — hardware budget,
+reconciliation codes, per-source min-entropy campaigns, window
+scheduling — live in `RESEARCH.md` §9.
+
+**Read next.** `RESEARCH.md` §7 (the recommended stack), then §8
 (security accounting) and §6 (attack analysis) for why the naive version
 fails.
